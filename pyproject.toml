@@ -1,0 +1,13 @@
+[project]
+name = "flatcum"
+version = "0.1.0"
+description = "FlatCAM-like toolset for laser PCB manufacturing GCode generation"
+requires-python = ">=3.12"
+dependencies = [
+    "pillow>=12.1.1",
+    "pygerber>=2.4.3",
+    "shapely>=2.1.2",
+]
+
+[project.scripts]
+flatcum = "flatcum.__main__:main"
