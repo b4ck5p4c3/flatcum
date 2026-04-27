@@ -7,6 +7,7 @@ __pycache__/
 # Generated output
 *.gcode
 *.png
+!docs/images/*.png
 
 # IDE
 .idea/
