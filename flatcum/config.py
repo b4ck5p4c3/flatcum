@@ -25,6 +25,7 @@ class MachineConfig:
 class CamConfig:
     overlap: float
     offset: float
+    panel_gap: float = 0.0
 
 
 @dataclass

@@ -2,10 +2,11 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 
 from .config import Config, load_config
-from .debug import generate_debug_image
+from .debug import generate_debug_image, generate_thumbnails
 from .log import error, info, set_verbose, verbose, warn
 from .parsers import DrillHole, ensure_multi_polygon, parse_board_outline, parse_drill, parse_gerber
 from .toolpath import (
@@ -15,6 +16,8 @@ from .toolpath import (
     generate_gcode,
     generate_laser_toolpath,
     order_drill_holes,
+    panelize_all,
+    rotate_all,
 )
 
 
@@ -80,6 +83,7 @@ def run_pipeline(
     debug_path: str | None = None,
     x_offset: float | None = None,
     y_offset: float | None = None,
+    transforms: list[tuple] | None = None,
 ) -> None:
     x_off = x_offset if x_offset is not None else config.machine.x_offset
     y_off = y_offset if y_offset is not None else config.machine.y_offset
@@ -135,6 +139,37 @@ def run_pipeline(
         copper = flip_geometry(copper, board_w)
         all_holes = flip_holes(all_holes, board_w)
 
+    # Apply transforms (rotate, panelize) in CLI order
+    if transforms:
+        bminx, bminy, _, _ = board_outline.bounds
+        if abs(bminx) > 1e-4 or abs(bminy) > 1e-4:
+            warn(f"Board origin is not at (0,0): min=({bminx:.4f}, {bminy:.4f}). "
+                 "Transforms may produce unexpected results.")
+
+        for transform in transforms:
+            if transform[0] == "rotate":
+                board_outline, copper, all_holes = rotate_all(board_outline, copper, all_holes)
+                bounds = board_outline.bounds
+                board_w = bounds[2] - bounds[0]
+                board_h = bounds[3] - bounds[1]
+                info(f"  Rotated board: {board_w:.1f} x {board_h:.1f} mm")
+            elif transform[0] == "panelize":
+                nx, ny = _parse_panel_spec(transform[1])
+                gap = config.cam.panel_gap
+                board_outline, copper, all_holes = panelize_all(
+                    board_outline, copper, all_holes, nx, ny, gap,
+                )
+                bounds = board_outline.bounds
+                board_w = bounds[2] - bounds[0]
+                board_h = bounds[3] - bounds[1]
+                info(f"  Panel: {board_w:.1f} x {board_h:.1f} mm ({nx}x{ny}, gap={gap}mm)")
+
+        if board_w + x_off > config.machine.x_size or board_h + y_off > config.machine.y_size:
+            error(
+                f"Transformed board ({board_w:.1f}x{board_h:.1f}mm) + offset ({x_off},{y_off}) "
+                f"exceeds machine size ({config.machine.x_size}x{config.machine.y_size}mm)"
+            )
+
     # Clip & compute clearance
     copper = ensure_multi_polygon(copper.intersection(board_outline))
     if copper.is_empty:
@@ -161,6 +196,15 @@ def run_pipeline(
     with open(output_path, "w") as f:
         f.write(gcode)
 
+    # Thumbnails (must happen after GCode is written, since it re-parses the file)
+    info("🖼️  Generating thumbnails...")
+    thumb_block = generate_thumbnails(output_path, config)
+    with open(output_path, "r") as f:
+        original = f.read()
+    with open(output_path, "w") as f:
+        f.write(thumb_block)
+        f.write(original)
+
     # Time estimate
     est = estimate_job_time(contours, all_holes, config)
     hours = int(est // 3600)
@@ -174,13 +218,35 @@ def run_pipeline(
     # Debug image
     if debug_path:
         info("🖼️  Generating debug image from GCode...")
-        generate_debug_image(output_path, debug_path, config, all_holes)
+        generate_debug_image(output_path, debug_path, config)
         info(f"🖼️  Saved {debug_path}")
 
     info("✅ Done!")
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
+
+
+class _AppendTransform(argparse.Action):
+    """Custom action that records transforms in CLI order."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if not hasattr(namespace, "transforms") or namespace.transforms is None:
+            namespace.transforms = []
+        if option_string in ("--rotate", "-r"):
+            namespace.transforms.append(("rotate",))
+        elif option_string in ("--panelize", "-p"):
+            namespace.transforms.append(("panelize", values))
+
+
+def _parse_panel_spec(spec: str) -> tuple[int, int]:
+    m = re.match(r"^(\d+)x(\d+)$", spec)
+    if not m:
+        error(f"Invalid panelize format '{spec}', expected NxM (e.g., 3x1)")
+    nx, ny = int(m.group(1)), int(m.group(2))
+    if nx < 1 or ny < 1:
+        error(f"Panel dimensions must be >= 1, got {nx}x{ny}")
+    return nx, ny
 
 
 def _add_common_args(p):
@@ -190,6 +256,11 @@ def _add_common_args(p):
     p.add_argument("--debug", metavar="IMAGE", help="Generate debug PNG from output GCode")
     p.add_argument("--x-offset", type=float, help="Board X offset on machine (mm)")
     p.add_argument("--y-offset", type=float, help="Board Y offset on machine (mm)")
+    p.add_argument("--rotate", "-r", nargs=0, action=_AppendTransform,
+                   help="Rotate board 90 degrees (order matters with --panelize)")
+    p.add_argument("--panelize", "-p", metavar="NxM", action=_AppendTransform,
+                   help="Panelize board in NxM grid (e.g., 3x1)")
+    p.set_defaults(transforms=[])
 
 
 def main() -> None:
@@ -238,6 +309,7 @@ def main() -> None:
             debug_path=args.debug,
             x_offset=args.x_offset,
             y_offset=args.y_offset,
+            transforms=args.transforms,
         )
 
     elif args.command == "convert-kicad":
@@ -256,6 +328,7 @@ def main() -> None:
             debug_path=args.debug,
             x_offset=args.x_offset,
             y_offset=args.y_offset,
+            transforms=args.transforms,
         )
 
     elif args.command == "debug":

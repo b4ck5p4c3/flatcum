@@ -38,10 +38,11 @@ flatcum/
 ```
 KiCad Gerber/Drill files
   → parsers.py: parse Edge_Cuts → board outline, parse copper → MultiPolygon, parse DRL → drill holes
+  → __main__.py: apply transforms (rotate/panelize) in CLI order
   → __main__.py: compute clearance = board_outline - copper (areas where paint must be removed)
   → toolpath.py: contour-parallel fill of clearance areas (FlatCAM "Standard" paint algorithm)
   → toolpath.py: generate Klipper GCode (USE_LASER/USE_SPINDLE macros)
-  → debug.py: re-parse output GCode → PNG visualization (validates full pipeline)
+  → debug.py: re-parse output GCode → PNG visualization (validates full pipeline, GCode-driven)
 ```
 
 ### Critical Design Details
@@ -73,13 +74,29 @@ Must match legacy `convert.py` format exactly:
 - Power values 0-255, normalized to 0.0-1.0 PWM by Klipper macros
 - Klipper does NOT support G02/G03 arcs reliably — all output is G0/G1 linear moves only
 
+### Transforms (Rotate & Panelize)
+
+- **`--rotate` / `-r`** and **`--panelize NxM` / `-p NxM`** flags use a custom argparse `_AppendTransform` action that records transforms in CLI order into a `transforms` list. This preserves execution order (e.g., `--rotate --panelize 3x1` vs `--panelize 3x1 --rotate` produce different results).
+
+- Transforms operate on three geometry types simultaneously: `board_outline` (Polygon/MultiPolygon), `copper` (MultiPolygon), `holes` (list[DrillHole]). They are applied after parsing/flipping but before clipping and clearance computation.
+
+- **`rotate_all()`**: Rotates 90° CCW via `shapely.affinity.rotate(geom, 90, origin=(0,0))`, then translates to keep min coords at origin. Drill holes use manual math: `(x,y) → (-y, x)` plus the same translation.
+
+- **`panelize_all()`**: Tiles NxM copies with `gap` spacing. The panel outline is `unary_union` of individual outlines (NOT a bounding box), so gaps between boards are NOT included in clearance and won't be lasered.
+
+- Origin warning: emitted if `board_outline.bounds` min x/y is not ~0 before transforms.
+
+### Debug Image
+
+- **Fully GCode-driven**: all positional data (laser paths, drill positions) comes from re-parsing the GCode file. Only `laser_beam_diameter` and `spindle_tool_diameter` come from config.
+- Drill positions are extracted from GCode by tracking `G0 X Y` moves in the `USE_SPINDLE` section.
+- Image bounds always include origin (0,0) so axis lines are visible.
+- Axis lines (red=X, green=Y) are drawn after LANCZOS downscale for crisp 1px rendering.
+
 ### Test KiCad Project
 
-`~/Projects/lr1121-test-bench/hardware/lr2021-esp32/` — used for development testing:
-- 44x43mm board, 2-layer, F_Cu only in Gerber exports
-- PTH: 4 holes at 3.2mm (mounting), NPTH: 2 holes at 0.9mm
-- RoundRect SMD pads, circle pads, via pads, copper fill regions (G36/G37)
+`~/Projects/window-detector-v2/` — used for development testing.
 
 ### Config Fields
 
-`config.json` has three sections: `machine` (hardware dimensions/speeds), `cam` (toolpath parameters), `job` (power/feedrate). The `cam.offset` field is the safety margin between copper edge and nearest laser beam edge (NOT the toolpath center offset). Board placement offset (`x_offset`/`y_offset`) can be in config or overridden via CLI flags.
+`config.json` has three sections: `machine` (hardware dimensions/speeds), `cam` (toolpath parameters), `job` (power/feedrate). The `cam.offset` field is the safety margin between copper edge and nearest laser beam edge (NOT the toolpath center offset). `cam.panel_gap` is the gap between boards in a panelized layout (mm). Board placement offset (`x_offset`/`y_offset`) can be in config or overridden via CLI flags.

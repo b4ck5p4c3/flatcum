@@ -3,7 +3,8 @@
 import math
 from dataclasses import dataclass
 
-from shapely.affinity import scale as shapely_scale
+from shapely import unary_union
+from shapely.affinity import rotate as shapely_rotate, scale as shapely_scale, translate as shapely_translate
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.validation import make_valid
 
@@ -25,6 +26,56 @@ def flip_holes(holes: list[DrillHole], board_width: float) -> list[DrillHole]:
         DrillHole(x=board_width - h.x, y=h.y, diameter=h.diameter, file_function=h.file_function)
         for h in holes
     ]
+
+
+def rotate_all(
+    board_outline: Polygon, copper: MultiPolygon, holes: list[DrillHole],
+) -> tuple[Polygon, MultiPolygon, list[DrillHole]]:
+    """Rotate board, copper, and drill holes 90 degrees CCW, then translate so min coords are at origin."""
+    board_outline = shapely_rotate(board_outline, 90, origin=(0, 0))
+    copper = shapely_rotate(copper, 90, origin=(0, 0))
+
+    minx, miny, _, _ = board_outline.bounds
+    board_outline = shapely_translate(board_outline, xoff=-minx, yoff=-miny)
+    copper = ensure_multi_polygon(shapely_translate(copper, xoff=-minx, yoff=-miny))
+
+    # 90 CCW: (x, y) -> (-y, x), then translate by (-minx, -miny)
+    rotated_holes = [
+        DrillHole(x=-h.y - minx, y=h.x - miny, diameter=h.diameter, file_function=h.file_function)
+        for h in holes
+    ]
+    return board_outline, copper, rotated_holes
+
+
+def panelize_all(
+    board_outline: Polygon, copper: MultiPolygon, holes: list[DrillHole],
+    nx: int, ny: int, gap: float,
+) -> tuple[Polygon, MultiPolygon, list[DrillHole]]:
+    """Tile board, copper, and drill holes in an NxM grid with the given gap between copies."""
+    minx, miny, maxx, maxy = board_outline.bounds
+    w = maxx - minx
+    h = maxy - miny
+
+    all_outlines = []
+    all_copper = []
+    all_holes: list[DrillHole] = []
+
+    for ix in range(nx):
+        for iy in range(ny):
+            dx = ix * (w + gap)
+            dy = iy * (h + gap)
+            all_outlines.append(shapely_translate(board_outline, xoff=dx, yoff=dy))
+            all_copper.append(shapely_translate(copper, xoff=dx, yoff=dy))
+            for hole in holes:
+                all_holes.append(DrillHole(
+                    x=hole.x + dx, y=hole.y + dy,
+                    diameter=hole.diameter, file_function=hole.file_function,
+                ))
+
+    panel_outline = unary_union(all_outlines)
+    panel_copper = ensure_multi_polygon(unary_union(all_copper))
+
+    return panel_outline, panel_copper, all_holes
 
 
 # ── Contour-parallel toolpath generation ─────────────────────────────────────

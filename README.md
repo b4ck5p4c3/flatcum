@@ -55,7 +55,49 @@ uv run flatcum debug -o debug.png config.json output.gcode
 | `--ignore-via` | Skip via drill holes |
 | `--x-offset MM` | Board X offset on machine bed (overrides config) |
 | `--y-offset MM` | Board Y offset on machine bed (overrides config) |
+| `--rotate`, `-r` | Rotate board 90 degrees (order matters with `--panelize`) |
+| `--panelize NxM`, `-p NxM` | Panelize board in NxM grid (e.g., `3x1`) |
 | `-v`, `--verbose` | Show detailed progress |
+
+### Rotation and panelization
+
+`--rotate` and `--panelize` can be combined, and the order on the command line determines the order of application:
+
+```shell
+# Rotate first, then panelize the rotated board 3 times along X
+uv run flatcum convert-kicad -o output.gcode config.json gerbers/ --rotate --panelize 3x1
+
+# Panelize first, then rotate the entire panel
+uv run flatcum convert-kicad -o output.gcode config.json gerbers/ --panelize 3x1 --rotate
+```
+
+The gap between boards in a panel is set by `cam.panel_gap` in the config (in mm).
+
+#### Examples
+
+**Default** — single board, no transforms:
+
+![Default](docs/images/default.png)
+
+**`--rotate`** — board rotated 90 degrees:
+
+![Rotate](docs/images/rotate.png)
+
+**`--panelize 3x1`** — 3 copies along X with 2mm gap:
+
+![Panelize 3x1](docs/images/panelize-3x1.png)
+
+**`--x-offset 5 --y-offset 5`** — board offset from origin (axes visible at 0,0):
+
+![Offset](docs/images/offset.png)
+
+**`--rotate --panelize 3x1`** — rotate first, then panelize:
+
+![Rotate then panelize](docs/images/rotate-then-panelize.png)
+
+**`--panelize 3x1 --rotate`** — panelize first, then rotate the panel:
+
+![Panelize then rotate](docs/images/panelize-then-rotate.png)
 
 ## Config
 
@@ -76,7 +118,8 @@ All machine and job parameters are in `config.json`:
   },
   "cam": {
     "overlap": 0.8,              // laser pass overlap (0.8 = 80%)
-    "offset": 0.02               // safety margin from copper edge (mm)
+    "offset": 0.02,              // safety margin from copper edge (mm)
+    "panel_gap": 2.0             // gap between boards in a panel (mm)
   },
   "job": {
     "laser_power": 180,          // laser power (0-255)
@@ -91,12 +134,13 @@ Board placement offset (`x_offset`, `y_offset`) can also be added to `machine` f
 
 ## Debug image
 
-The debug PNG shows what the GCode will do on the board:
+The debug PNG is generated purely from the GCode file, serving as end-to-end validation of the full pipeline. It shows:
 
 - **Black** — areas the laser will etch (paint removal)
 - **White** — untouched areas (copper traces preserved under paint)
-- **Green circles** — required drill hole diameter
-- **Blue circles** — actual tool diameter (overlaid)
+- **Blue circles** — drill hole positions (tool diameter)
+- **Red line** — X axis (horizontal at Y=0)
+- **Green line** — Y axis (vertical at X=0)
 
 Warnings are printed if any drill holes are smaller than the tool diameter.
 
@@ -105,3 +149,4 @@ Warnings are printed if any drill holes are smaller than the tool diameter.
 - Errors on non-circular holes (slots/routes) — the spindle can only plunge-drill
 - Validates all GCode coordinates stay within machine bounds (0 to x_size/y_size)
 - Warns if both F_Cu and B_Cu are found in a KiCad directory
+- Warns if board origin is not at (0,0) when using transforms
