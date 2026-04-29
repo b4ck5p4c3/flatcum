@@ -317,8 +317,10 @@ def parse_drill(filepath: str) -> list[DrillHole]:
     """Parse Excellon drill file. Errors on non-circular holes (slots/routes)."""
     holes = []
     tools: dict[str, float] = {}
+    tool_aper_functions: dict[str, str] = {}
     current_tool: str | None = None
     file_function = ""
+    pending_aper_function = ""
     is_metric = True
     in_header = False
 
@@ -334,6 +336,11 @@ def parse_drill(filepath: str) -> list[DrillHole]:
             parts = line.split(",")
             if len(parts) >= 2:
                 file_function = ",".join(parts[1:]).strip()
+            continue
+        if line.startswith(";") and "TA.AperFunction" in line:
+            parts = line.split(",")
+            if len(parts) >= 2:
+                pending_aper_function = ",".join(parts[1:]).strip()
             continue
         if line.startswith(";"):
             continue
@@ -370,6 +377,9 @@ def parse_drill(filepath: str) -> list[DrillHole]:
             if m:
                 d = float(m.group(2))
                 tools[m.group(1)] = d if is_metric else d * 25.4
+                if pending_aper_function:
+                    tool_aper_functions[m.group(1)] = pending_aper_function
+                    pending_aper_function = ""
             continue
 
         # Tool selection
@@ -385,6 +395,7 @@ def parse_drill(filepath: str) -> list[DrillHole]:
             if not is_metric:
                 x *= 25.4
                 y *= 25.4
-            holes.append(DrillHole(x=x, y=y, diameter=tools.get(current_tool, 0.0), file_function=file_function))
+            aper_fn = tool_aper_functions.get(current_tool, file_function)
+            holes.append(DrillHole(x=x, y=y, diameter=tools.get(current_tool, 0.0), file_function=aper_fn))
 
     return holes
