@@ -373,6 +373,8 @@ def run_multi_pipeline(
         combined_holes.extend(pl["holes"])
 
     b = combined_outline.bounds
+    info(f"📐 Total layout size: {b[2] - b[0]:.1f} x {b[3] - b[1]:.1f} mm "
+         f"({len(placed)} designs)")
     if b[2] + x_off > config.machine.x_size or b[3] + y_off > config.machine.y_size:
         error(
             f"Combined layout ({b[2]:.1f}x{b[3]:.1f}mm) + offset ({x_off},{y_off}) "
