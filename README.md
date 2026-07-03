@@ -99,6 +99,42 @@ The gap between boards in a panel is set by `cam.panel_gap` in the config (in mm
 
 ![Panelize then rotate](docs/images/panelize-then-rotate.png)
 
+### Multiple designs in one job
+
+`convert-multi` combines **several different KiCad projects** into a single GCode file
+(unlike `--panelize`, which tiles copies of one board). Give global/job options first, then
+each project directory followed by its own per-project options:
+
+```shell
+uv run flatcum convert-multi config.json --pack square -o panel.gcode \
+    ./proj-a \
+    ./proj-b -r=90 --ignore-via \
+    ./proj-c -p 2x1
+```
+
+**Per-project options** (after each project directory):
+
+| Flag | Description |
+|---|---|
+| `--x MM --y MM` | Explicit bottom-left placement (both required together) |
+| `-r[=DEG]`, `--rotate[=DEG]` | Rotate in 90° steps (`0`/`90`/`180`/`270`, bare = `90`). Presence pins orientation. |
+| `-p NxM`, `--panelize=NxM` | Tile this design in an NxM grid |
+| `--flip` | Flip this design on X (for B_Cu) |
+| `--ignore-via` | Drop via holes for this design |
+
+**Global options** (before the first project): `-o/--output` (required),
+`--pack {x,y,square}`, `--x-offset`, `--y-offset`, `--debug IMAGE`, `-v/--verbose`.
+Use `convert-multi -h` for the full list. Attach values with `=` (`-r=90`, `--x=0`).
+
+**Placement is all-or-nothing:**
+
+- **Explicit** — every project sets `--x/--y`. You control exact positions; flatcum warns
+  when boards overlap or sit closer than `cam.panel_gap`.
+- **Automatic** — no project sets `--x/--y`. A packer arranges them, optimizing the combined
+  bounding box for `--pack x` (min width), `y` (min height), or `square` (default, x≈y).
+  A project may be auto-rotated 90° to pack tighter **only if it has no `-r` flag** —
+  passing `-r` (even `-r=0`) locks its orientation.
+
 ## Config
 
 All machine and job parameters are in `config.json`:

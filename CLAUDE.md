@@ -86,6 +86,42 @@ Must match legacy `convert.py` format exactly:
 
 - Origin warning: emitted if `board_outline.bounds` min x/y is not ~0 before transforms.
 
+### Multi-design jobs (`convert-multi`)
+
+Combines **several different KiCad projects** into one GCode job (as opposed to `--panelize`,
+which tiles copies of a *single* board).
+
+```shell
+uv run flatcum convert-multi config.json --pack square -o panel.gcode \
+    ./proj-a \
+    ./proj-b -r=90 --ignore-via \
+    ./proj-c -p 2x1
+```
+
+- **Hand-parsed CLI, not argparse.** `main()` intercepts `convert-multi` from `sys.argv`
+  before argparse (argparse can't express a repeating "positional + its own options"
+  grammar). `_parse_multi_args()` splits tokens into a leading global block and one block per
+  project directory (a bare, non-option token starts a new block), using `_MULTI_VALUE_FLAGS`
+  for boundary detection. Global block → `_parse_multi_global()`; each project → `_parse_multi_project()`.
+- **Per-project flags:** `--x/--y` (explicit placement), `-r[=DEG]`/`--rotate[=DEG]`
+  (0/90/180/270, bare=90), `-p NxM`/`--panelize=NxM`, `--flip`, `--ignore-via`. Attached
+  value form (`-r=90`, `--x=0`) keeps the value in one token so the splitter never mistakes
+  it for a project path. `--rotate`/`--panelize` build the same per-design `transforms` list
+  in CLI order that single-design commands use.
+- **Placement is all-or-nothing** (`run_multi_pipeline`): every project has `--x/--y`
+  (explicit mode) or none do (auto-pack mode); mixing errors out.
+  - *Explicit mode:* `translate_all()` each design to its `(x,y)`, then `_warn_overlaps()`
+    warns on overlapping bounding boxes or edge-to-edge gaps below `cam.panel_gap`.
+  - *Auto-pack mode:* `packing.pack_designs()` (greedy shelf packer) arranges designs on the
+    bed (`machine size − offset`, `gap=cam.panel_gap`). Objective `--pack x|y|square`
+    (default `square`) sweeps candidate row widths. A project may be auto-rotated 90° **only
+    if its `-r` flag is absent** (`allow_rotate = not rotate_pinned`); presence of `-r` (even
+    `-r=0`) pins orientation.
+- After placement, outlines/copper are merged with `unary_union` and holes concatenated, then
+  the shared `_finalize_and_write()` runs the identical clearance→toolpath→GCode→thumbnail→
+  debug tail. `run_pipeline` (single design) was refactored to reuse `_parse_design()` +
+  `_finalize_and_write()`, so single-design output is byte-identical to before.
+
 ### Debug Image
 
 - **Fully GCode-driven**: all positional data (laser paths, drill positions) comes from re-parsing the GCode file. Only `laser_beam_diameter` and `spindle_tool_diameter` come from config.

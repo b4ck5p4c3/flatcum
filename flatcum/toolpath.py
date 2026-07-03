@@ -78,6 +78,19 @@ def panelize_all(
     return panel_outline, panel_copper, all_holes
 
 
+def translate_all(
+    board_outline: Polygon, copper: MultiPolygon, holes: list[DrillHole],
+    dx: float, dy: float,
+) -> tuple[Polygon, MultiPolygon, list[DrillHole]]:
+    """Translate board outline, copper, and drill holes by (dx, dy)."""
+    return (
+        shapely_translate(board_outline, xoff=dx, yoff=dy),
+        ensure_multi_polygon(shapely_translate(copper, xoff=dx, yoff=dy)),
+        [DrillHole(x=h.x + dx, y=h.y + dy, diameter=h.diameter, file_function=h.file_function)
+         for h in holes],
+    )
+
+
 # ── Contour-parallel toolpath generation ─────────────────────────────────────
 
 
