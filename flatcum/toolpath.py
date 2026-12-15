@@ -218,10 +218,26 @@ def generate_gcode(
     config: Config,
     x_offset: float,
     y_offset: float,
-) -> str:
-    lines: list[str] = []
+) -> tuple[str, float]:
+    lines: list[tuple[str, float | None]] = []
+    elapsed = 0.0
     mc = config.machine
     job = config.job
+
+    def emit(line: str, seconds: float | None = None) -> None:
+        nonlocal elapsed
+        if seconds is not None:
+            elapsed += seconds
+        lines.append((line, elapsed if seconds is not None else None))
+
+    def move_xy(command: str, x: float, y: float, feedrate: float) -> None:
+        nonlocal prev_x, prev_y
+        seconds = math.hypot(x - prev_x, y - prev_y) * 60 / feedrate
+        emit(f"{command} {xy(x, y)} F{feedrate:.4f}", seconds)
+        prev_x, prev_y = x, y
+
+    def move_z(z: float, previous_z: float, feedrate: float) -> None:
+        emit(f"G1 Z{z:.4f} F{feedrate:.4f}", abs(z - previous_z) * 60 / feedrate)
 
     # Validate all coordinates are within machine bounds before generating
     oob: list[str] = []
@@ -245,92 +261,63 @@ def generate_gcode(
     def xy(x: float, y: float) -> str:
         return f"X{x + x_offset:.4f} Y{y + y_offset:.4f}"
 
-    lines.append("; init printer")
-    lines.append("G28")
-    lines.append("G21")
-    lines.append("G90")
-    lines.append("")
+    emit("; init printer")
+    emit("M73 P0")
+    emit("G28")
+    emit("G21")
+    emit("G90")
+    emit("")
 
     if contours:
-        lines.append("; start lasering")
-        lines.append("USE_LASER")
-        lines.append(f"G0 Z{mc.laser_z:.4f} F{mc.move_feedrate:.4f}")
+        emit("; start lasering")
+        emit("USE_LASER")
+        emit(f"G0 Z{mc.laser_z:.4f} F{mc.move_feedrate:.4f}")
+        prev_x, prev_y = -x_offset, -y_offset
 
         for contour in contours:
             if not contour.points:
                 continue
             sx, sy = contour.points[0]
-            lines.append(f"G1 {xy(sx, sy)} F{mc.move_feedrate:.4f}")
-            lines.append(f"LASER_SET S={job.laser_power:.4f}")
+            move_xy("G1", sx, sy, mc.move_feedrate)
+            emit(f"LASER_SET S={job.laser_power:.4f}")
             for px, py in contour.points[1:]:
-                lines.append(f"G1 {xy(px, py)} F{job.laser_feedrate:.4f}")
-            lines.append(f"G1 {xy(sx, sy)} F{job.laser_feedrate:.4f}")
-            lines.append("LASER_OFF")
+                move_xy("G1", px, py, job.laser_feedrate)
+            move_xy("G1", sx, sy, job.laser_feedrate)
+            emit("LASER_OFF")
 
-        lines.append("LASER_OFF")
-        lines.append("G28")
-        lines.append("")
+        emit("LASER_OFF")
+        emit("G28")
+        emit("")
 
     if holes:
-        lines.append("; start drilling")
-        lines.append("USE_SPINDLE")
-        lines.append(f"G0 Z{mc.spindle_z_home:.4f} F{mc.move_feedrate:.4f}")
-        lines.append(f"SPINDLE_SET S={job.spindle_power / 2:.4f}")
-        lines.append("G4 P5000")
-        lines.append(f"SPINDLE_SET S={job.spindle_power:.4f}")
+        emit("; start drilling")
+        emit("USE_SPINDLE")
+        emit(f"G0 Z{mc.spindle_z_home:.4f} F{mc.move_feedrate:.4f}")
+        emit(f"SPINDLE_SET S={job.spindle_power / 2:.4f}")
+        emit("G4 P5000", 5.0)
+        emit(f"SPINDLE_SET S={job.spindle_power:.4f}")
+        # For timing, assume the spindle starts at G-code X0 Y0.
+        prev_x, prev_y = -x_offset, -y_offset
 
         for hole in holes:
-            lines.append(f"G0 {xy(hole.x, hole.y)} F{mc.move_feedrate:.4f}")
-            lines.append(f"G1 Z{mc.spindle_z_pre_drill:.4f} F{mc.move_feedrate:.4f}")
-            lines.append(f"G1 Z{mc.spindle_z_drill:.4f} F{job.spindle_feedrate:.4f}")
-            lines.append(f"G1 Z{mc.spindle_z_pre_drill:.4f} F{job.spindle_feedrate:.4f}")
-            lines.append(f"G1 Z{mc.spindle_z_home:.4f} F{mc.move_feedrate:.4f}")
+            move_xy("G0", hole.x, hole.y, mc.move_feedrate)
+            move_z(mc.spindle_z_pre_drill, mc.spindle_z_home, mc.move_feedrate)
+            move_z(mc.spindle_z_drill, mc.spindle_z_pre_drill, job.spindle_feedrate)
+            move_z(mc.spindle_z_pre_drill, mc.spindle_z_drill, job.spindle_feedrate)
+            move_z(mc.spindle_z_home, mc.spindle_z_pre_drill, mc.move_feedrate)
 
-        lines.append("SPINDLE_OFF")
-        lines.append("G28")
+        emit("SPINDLE_OFF")
+        emit("G28")
 
-    lines.append("")
-    return "\n".join(lines)
+    output: list[str] = []
+    last_percent = 0
+    for line, checkpoint in lines:
+        output.append(line)
+        if elapsed > 0 and checkpoint is not None:
+            percent = min(99, int(checkpoint / elapsed * 100))
+            if percent > last_percent:
+                output.append(f"M73 P{percent}")
+                last_percent = percent
 
-
-# ── Time estimation ──────────────────────────────────────────────────────────
-
-
-def estimate_job_time(
-    contours: list[ToolpathContour],
-    holes: list[DrillHole],
-    config: Config,
-) -> float:
-    """Estimate total job time in seconds."""
-    mc = config.machine
-    job = config.job
-    total = 0.0
-
-    prev_x, prev_y = 0.0, 0.0
-    for contour in contours:
-        if not contour.points:
-            continue
-        sx, sy = contour.points[0]
-        total += math.hypot(sx - prev_x, sy - prev_y) / (mc.move_feedrate / 60)
-
-        lase = 0.0
-        px, py = sx, sy
-        for cx, cy in contour.points[1:]:
-            lase += math.hypot(cx - px, cy - py)
-            px, py = cx, cy
-        lase += math.hypot(sx - px, sy - py)
-        total += lase / (job.laser_feedrate / 60)
-        prev_x, prev_y = sx, sy
-
-    if holes:
-        total += 5.0  # spindle ramp-up
-        prev_x, prev_y = 0.0, 0.0
-        for h in holes:
-            total += math.hypot(h.x - prev_x, h.y - prev_y) / (mc.move_feedrate / 60)
-            total += (mc.spindle_z_home - mc.spindle_z_pre_drill) / (mc.move_feedrate / 60)
-            total += (mc.spindle_z_pre_drill - mc.spindle_z_drill) / (job.spindle_feedrate / 60)
-            total += (mc.spindle_z_pre_drill - mc.spindle_z_drill) / (job.spindle_feedrate / 60)
-            total += (mc.spindle_z_home - mc.spindle_z_pre_drill) / (mc.move_feedrate / 60)
-            prev_x, prev_y = h.x, h.y
-
-    return total
+    output.extend(("M400", "M73 P100", ""))
+    return "\n".join(output), elapsed
