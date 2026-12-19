@@ -8,6 +8,7 @@ __pycache__/
 *.gcode
 *.png
 !docs/images/*.png
+build/
 
 # IDE
 .idea/

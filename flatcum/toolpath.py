@@ -12,6 +12,10 @@ from .config import Config
 from .log import error
 from .parsers import DrillHole, ensure_multi_polygon
 
+# Klipper expires an M73 progress value after this many seconds (M73_TIMEOUT in
+# display_status.py), so progress markers are refreshed slightly more often.
+M73_REFRESH = 4.0
+
 
 # ── Geometry processing ──────────────────────────────────────────────────────
 
@@ -309,15 +313,21 @@ def generate_gcode(
         emit("SPINDLE_OFF")
         emit("G28")
 
+    # Progress markers. Klipper expires an M73 value after ~5 s and falls back to byte
+    # position, so markers are re-emitted at least every M73_REFRESH seconds of estimated
+    # time. Without this the drill phase (few bytes, lots of time) collapses into the last
+    # byte-based percent.
     output: list[str] = []
     last_percent = 0
+    last_marker_time = 0.0
     for line, checkpoint in lines:
         output.append(line)
-        if elapsed > 0 and checkpoint is not None:
+        if elapsed > 0 and checkpoint is not None and checkpoint < elapsed:
             percent = min(99, int(checkpoint / elapsed * 100))
-            if percent > last_percent:
+            if percent > 0 and (percent > last_percent or checkpoint - last_marker_time >= M73_REFRESH):
                 output.append(f"M73 P{percent}")
-                last_percent = percent
+                last_percent = max(last_percent, percent)
+                last_marker_time = checkpoint
 
     output.extend(("M400", "M73 P100", ""))
     return "\n".join(output), elapsed
